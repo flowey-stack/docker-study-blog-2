@@ -1,0 +1,56 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: watmelon/study-blog
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run unit tests
+        run: |
+          docker build -f Dockerfile.site --target build -t study-blog:build .
+          docker run --rm study-blog:build sh -c "apt-get update -qq && apt-get install -yqq git >/dev/null && npm test"
+      - name: Build image
+        run: docker build -f Dockerfile.site -t study-blog:ci .
+      - name: Check website
+        run: bash .github/scripts/check-site.sh study-blog:ci
+      - name: Save image
+        run: docker save study-blog:ci | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: image.tar.gz
+          retention-days: 1
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+      - name: Log in to Docker Hub
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::DOCKERHUB_TOKEN secret is not set"; exit 1; fi
+          echo "$TOKEN" | docker login -u watmelon --password-stdin
+      - name: Push image
+        run: |
+          docker load -i image.tar.gz
+          for tag in latest "sha-${GITHUB_SHA::7}"; do
+            docker tag study-blog:ci "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
